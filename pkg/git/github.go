@@ -31,18 +31,34 @@ import (
 // TODO: add logging - especially of the response body.
 
 type GitHubPoller struct {
-	client    *http.Client
-	endpoint  string
-	authToken string
+	client                    *http.Client
+	endpoint                  string
+	authToken                 string
+	omitChitauriPreviewHeader bool
 }
 
 const (
 	chitauriPreview = "application/vnd.github.chitauri-preview+sha"
 )
 
+// GitHubPollerOption configures a GitHubPoller.
+type GitHubPollerOption func(*GitHubPoller)
+
+// WithoutChitauriPreviewHeader configures the poller to omit GitHub's
+// chitauri preview Accept header.
+func WithoutChitauriPreviewHeader() GitHubPollerOption {
+	return func(poller *GitHubPoller) {
+		poller.omitChitauriPreviewHeader = true
+	}
+}
+
 // NewGitHubPoller creates and returns a new GitHub poller.
-func NewGitHubPoller(c *http.Client, endpoint, authToken string) *GitHubPoller {
-	return &GitHubPoller{client: c, endpoint: endpoint, authToken: authToken}
+func NewGitHubPoller(c *http.Client, endpoint, authToken string, opts ...GitHubPollerOption) *GitHubPoller {
+	poller := &GitHubPoller{client: c, endpoint: endpoint, authToken: authToken}
+	for _, opt := range opts {
+		opt(poller)
+	}
+	return poller
 }
 
 func (g GitHubPoller) Poll(ctx context.Context, repo string, pr pollingv1alpha1.PollStatus) (pollingv1alpha1.PollStatus, Commit, error) {
@@ -61,7 +77,9 @@ func (g GitHubPoller) Poll(ctx context.Context, repo string, pr pollingv1alpha1.
 	if pr.ETag != "" {
 		req.Header.Add("If-None-Match", pr.ETag)
 	}
-	req.Header.Add("Accept", chitauriPreview)
+	if !g.omitChitauriPreviewHeader {
+		req.Header.Add("Accept", chitauriPreview)
+	}
 	if g.authToken != "" {
 		req.Header.Add("Authorization", fmt.Sprintf("token %s", g.authToken))
 	}

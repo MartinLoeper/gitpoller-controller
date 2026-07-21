@@ -1,10 +1,10 @@
 # gitpoller-controller
 
-This is a Kubernetes [controller](https://kubernetes.io/docs/concepts/architecture/controller/) that polls Git hosting service APIs to detect changes to hosted Git reference.
+This is a Kubernetes [controller](https://kubernetes.io/docs/concepts/architecture/controller/) that polls Git hosting service APIs or Git repositories over SSH to detect changes to hosted Git references.
 
 When a change is detected (a push to a branch), a [CloudEvent](https://cloudevents.io/) is sent to a configurable endpoint.
 
-The polling mechanism uses ETags to minimise the API overhead of hitting the GitHub API.
+The GitHub and GitLab polling mechanisms use ETags to minimise API overhead. SSH polling lists remote references directly without cloning the repository.
 
 ## Installation
 
@@ -41,6 +41,58 @@ You can see what the JSON looks like by running this command (for GitHub).
 $ curl "https://api.github.com/repos/bigkevmcd/go-demo/commits/main" -H "Accept: application/vnd.github.chitauri-preview+sha"
 ```
 
+### GitHub Enterprise Server
+
+Some GitHub Enterprise Server versions do not support the Chitauri preview media type. The header can be omitted for an individual repository while preserving the existing default for other GitHub repositories:
+
+```yaml
+spec:
+  type: github
+  github:
+    omitChitauriPreviewHeader: true
+```
+
+### Polling over SSH
+
+SSH polling uses a private key from a Kubernetes Secret. If `auth.key` is omitted for an SSH repository, it defaults to `ssh-privatekey`.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: repository-ssh
+  namespace: default
+type: kubernetes.io/ssh-auth
+stringData:
+  ssh-privatekey: |
+    -----BEGIN OPENSSH PRIVATE KEY-----
+    ...
+    -----END OPENSSH PRIVATE KEY-----
+---
+apiVersion: polling.gitops.tools/v1alpha1
+kind: PolledRepository
+metadata:
+  name: repository-over-ssh
+  namespace: default
+spec:
+  url: ssh://git@github.example.com/owner/repository.git
+  ref: main
+  type: ssh
+  auth:
+    secretRef:
+      name: repository-ssh
+  ssh:
+    hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
+  frequency: 5m
+  endpoint: http://el-polling-listener.polling-demo.svc.cluster.local:8080
+```
+
+`ssh.hostKey` is the server's public host key in `authorized_keys` format. Verify its fingerprint through a trusted channel before adding it; do not rely on an unverified first connection.
+
+The controller keeps one multiplexed SSH connection for repositories with the same host, port, user, private-key identity, and pinned host key. Each poll uses a separate session on that connection. If the connection is closed or a transport operation fails, it is discarded, reopened, and the poll is retried once.
+
+Passphrase-protected private keys and SCP-style URLs such as `git@example.com:owner/repository.git` are not currently supported. Use an `ssh://` URL containing the SSH user.
+
 ## CloudEvent
 
 The endpoint will receive a CloudEvent:
@@ -51,13 +103,22 @@ Ce-Subject: /apis/polling.gitops.tools/v1alpha1/namespaces/testing/PolledReposit
 Ce-Source:  https://github.com/bigkevmcd/go-demo.git
 Ce-Type: commit
 {
-  // This will contain the API response from GitHub or GitLab.
+  // This contains the API response from GitHub/GitLab, or the SSH ref result.
 }
 ```
 
 The `Subject` of the event is the object reference, and the `Source` is the `spec.url` field from the PolledRepository.
 
 You can parse the incoming event in your own HTTP handlers, and there are SDKs for various languages, including the [Go SDK](https://github.com/cloudevents/sdk-go#receive-your-first-cloudevent).
+
+For SSH repositories, the event data has this stable, service-independent shape:
+
+```json
+{
+  "ref": "refs/heads/main",
+  "sha": "24317a55785cd98d6c9bf50a5204bc6be17e7316"
+}
+```
 
 ## Using with Tekton Triggers
 
@@ -268,7 +329,7 @@ This is a kubebuilder derived controller.
 ## Roadmap
 
  - [ ] Support for custom API endpoints
- - [ ] Support generic Git repository polling
+ - [x] Support generic Git repository polling over SSH
  - [ ] Allow more generic HTTP event sending (cloud-events don't appear to allow signing)
  - [ ] Support for custom TLS CAs in the client
  - [ ] Support for [CDEvents](https://cdevents.dev/) if possible

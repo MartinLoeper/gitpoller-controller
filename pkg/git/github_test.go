@@ -18,6 +18,7 @@ package git
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 
@@ -125,6 +126,27 @@ func TestGitHubWithNoAuthentication(t *testing.T) {
 	_, _, err := g.Poll(context.TODO(), "testing/repo", pollingv1alpha1.PollStatus{Ref: "master", ETag: testEtag})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGitHubWithoutChitauriPreviewHeader(t *testing.T) {
+	receivedAccept := make(chan string, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedAccept <- r.Header.Get("Accept")
+		w.Header().Set("ETag", testEtag)
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write(mustReadFile(t, "testdata/github_commit.json")); err != nil {
+			t.Errorf("writing response: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	poller := NewGitHubPoller(server.Client(), server.URL, "", WithoutChitauriPreviewHeader())
+	if _, _, err := poller.Poll(context.Background(), "testing/repo", pollingv1alpha1.PollStatus{Ref: "master"}); err != nil {
+		t.Fatal(err)
+	}
+	if accept := <-receivedAccept; accept != "" {
+		t.Fatalf("Accept header = %q, want empty", accept)
 	}
 }
 

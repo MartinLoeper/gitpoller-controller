@@ -60,8 +60,8 @@ func TestReconciliation(t *testing.T) {
 		reconciler := &PolledRepositoryReconciler{
 			Client: k8sClient,
 			Scheme: scheme,
-			PollerFactory: func(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, token string) git.CommitPoller {
-				return mockPoller
+			PollerFactory: func(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, token string, connections *git.SSHConnectionPool) (git.CommitPoller, error) {
+				return mockPoller, nil
 			},
 			EventDispatcher: dispatcher,
 		}
@@ -121,6 +121,7 @@ func TestReconciliation(t *testing.T) {
 			SHA:  testCommitSHA,
 			ETag: testCommitETag,
 		}
+		repository.Status.LastError = "previous poll failed"
 
 		repositoryKey := client.ObjectKeyFromObject(repository)
 		k8sClient := newFakeClient(scheme, repository)
@@ -129,8 +130,8 @@ func TestReconciliation(t *testing.T) {
 		reconciler := &PolledRepositoryReconciler{
 			Client: k8sClient,
 			Scheme: scheme,
-			PollerFactory: func(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, token string) git.CommitPoller {
-				return mockPoller
+			PollerFactory: func(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, token string, connections *git.SSHConnectionPool) (git.CommitPoller, error) {
+				return mockPoller, nil
 			},
 			EventDispatcher: dispatcher,
 		}
@@ -183,11 +184,11 @@ func TestReconciliation(t *testing.T) {
 		reconciler := &PolledRepositoryReconciler{
 			Client: k8sClient,
 			Scheme: scheme,
-			PollerFactory: func(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, token string) git.CommitPoller {
+			PollerFactory: func(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, token string, connections *git.SSHConnectionPool) (git.CommitPoller, error) {
 				if token != wantToken {
 					t.Fatal("did not pass in a token")
 				}
-				return mockPoller
+				return mockPoller, nil
 			},
 			SecretGetter:    secrets.New(k8sClient),
 			EventDispatcher: dispatcher,
@@ -220,6 +221,100 @@ func TestReconciliation(t *testing.T) {
 		}
 	})
 
+}
+
+func TestRepoFromURL(t *testing.T) {
+	tests := []struct {
+		name         string
+		url          string
+		wantRepo     string
+		wantEndpoint string
+	}{
+		{
+			name:         "github",
+			url:          "https://github.com/owner/repository.git",
+			wantRepo:     "owner/repository",
+			wantEndpoint: "https://api.github.com",
+		},
+		{
+			name:         "github enterprise",
+			url:          "https://github.example.com/owner/repository.git",
+			wantRepo:     "owner/repository",
+			wantEndpoint: "https://github.example.com",
+		},
+		{
+			name:         "ssh",
+			url:          "ssh://git@github.example.com:2222/owner/repository.git",
+			wantRepo:     "owner/repository.git",
+			wantEndpoint: "ssh://git@github.example.com:2222",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, endpoint, err := repoFromURL(tt.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if repo != tt.wantRepo || endpoint != tt.wantEndpoint {
+				t.Fatalf("repoFromURL() = (%q, %q), want (%q, %q)", repo, endpoint, tt.wantRepo, tt.wantEndpoint)
+			}
+		})
+	}
+}
+
+func TestSSHAuthenticationDefaultsToPrivateKey(t *testing.T) {
+	scheme := runtime.NewScheme()
+	utils.AssertNoError(t, clientgoscheme.AddToScheme(scheme))
+	utils.AssertNoError(t, pollingv1.AddToScheme(scheme))
+
+	const wantPrivateKey = "private-key"
+	secret := utils.NewSecret(map[string]string{"ssh-privatekey": wantPrivateKey})
+	repository := newPolledRepository(withSecretRef(secret))
+	repository.Spec.Type = pollingv1.SSH
+	k8sClient := newFakeClient(scheme, repository, secret)
+	reconciler := &PolledRepositoryReconciler{SecretGetter: secrets.New(k8sClient)}
+
+	credential, err := reconciler.authCredentialForRepo(context.Background(), testNamespace, *repository)
+	utils.AssertNoError(t, err)
+	if credential != wantPrivateKey {
+		t.Fatalf("credential = %q, want %q", credential, wantPrivateKey)
+	}
+}
+
+func TestMakeCommitPoller(t *testing.T) {
+	repository := newPolledRepository()
+
+	poller, err := MakeCommitPoller(http.DefaultClient, repository, "https://api.github.com", "", nil)
+	utils.AssertNoError(t, err)
+	if _, ok := poller.(*git.GitHubPoller); !ok {
+		t.Fatalf("GitHub poller type = %T", poller)
+	}
+
+	repository.Spec.Type = pollingv1.GitLab
+	poller, err = MakeCommitPoller(http.DefaultClient, repository, "https://gitlab.com", "", nil)
+	utils.AssertNoError(t, err)
+	if _, ok := poller.(*git.GitLabPoller); !ok {
+		t.Fatalf("GitLab poller type = %T", poller)
+	}
+
+	repository.Spec.Type = pollingv1.SSH
+	_, err = MakeCommitPoller(http.DefaultClient, repository, "ssh://git@example.com", "", nil)
+	if err == nil || err.Error() != "spec.ssh is required for SSH repositories" {
+		t.Fatalf("missing SSH options error = %v", err)
+	}
+
+	repository.Spec.SSH = &pollingv1.SSHOptions{HostKey: "invalid"}
+	_, err = MakeCommitPoller(http.DefaultClient, repository, "ssh://git@example.com", "", nil)
+	if err == nil || err.Error() != "SSH connection pool is required" {
+		t.Fatalf("missing SSH pool error = %v", err)
+	}
+
+	repository.Spec.Type = pollingv1.RepoType("unknown")
+	_, err = MakeCommitPoller(http.DefaultClient, repository, "", "", nil)
+	if err == nil || err.Error() != `unsupported repository type "unknown"` {
+		t.Fatalf("unsupported repository error = %v", err)
+	}
 }
 
 func withSecretRef(s *corev1.Secret) func(*pollingv1.PolledRepository) {

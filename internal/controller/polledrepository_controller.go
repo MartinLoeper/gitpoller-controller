@@ -42,15 +42,16 @@ type EventDispatcher interface {
 	Dispatch(ctx context.Context, repo pollingv1.PolledRepository, commit map[string]any) error
 }
 
-type pollerFactoryFunc func(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, authToken string) git.CommitPoller
+type pollerFactoryFunc func(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, authCredential string, sshConnections *git.SSHConnectionPool) (git.CommitPoller, error)
 
 // PolledRepositoryReconciler reconciles a PolledRepository object
 type PolledRepositoryReconciler struct {
 	client.Client
-	Log           logr.Logger
-	Scheme        *runtime.Scheme
-	HTTPClient    *http.Client
-	PollerFactory pollerFactoryFunc
+	Log            logr.Logger
+	Scheme         *runtime.Scheme
+	HTTPClient     *http.Client
+	SSHConnections *git.SSHConnectionPool
+	PollerFactory  pollerFactoryFunc
 	EventDispatcher
 	secrets.SecretGetter
 }
@@ -83,11 +84,11 @@ func (r *PolledRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 	repo.Status.PollStatus.Ref = repo.Spec.Ref
 
-	authToken, err := r.authTokenForRepo(ctx, reqLogger, req.Namespace, repo)
+	authCredential, err := r.authCredentialForRepo(ctx, req.Namespace, repo)
 	if err != nil {
 		// TODO: Patch this!
 		repo.Status.LastError = err.Error()
-		reqLogger.Error(err, "Getting the auth token failed")
+		reqLogger.Error(err, "getting the authentication credential failed")
 		if err := r.Client.Status().Update(ctx, &repo); err != nil {
 			reqLogger.Error(err, "unable to update Repository status")
 		}
@@ -95,8 +96,17 @@ func (r *PolledRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
-	// TODO: handle pollerFactory returning nil/error
-	newStatus, commit, err := r.PollerFactory(r.HTTPClient, &repo, endpoint, authToken).Poll(ctx, repoName, repo.Status.PollStatus)
+	poller, err := r.PollerFactory(r.HTTPClient, &repo, endpoint, authCredential, r.SSHConnections)
+	if err != nil {
+		repo.Status.LastError = err.Error()
+		reqLogger.Error(err, "creating repository poller failed")
+		if err := r.Client.Status().Update(ctx, &repo); err != nil {
+			reqLogger.Error(err, "unable to update Repository status")
+		}
+		return ctrl.Result{}, err
+	}
+
+	newStatus, commit, err := poller.Poll(ctx, repoName, repo.Status.PollStatus)
 	if err != nil {
 		// TODO: Patch this!
 		repo.Status.LastError = err.Error()
@@ -110,13 +120,16 @@ func (r *PolledRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Req
 
 	reqLogger.Info("polled", "status", newStatus)
 
+	hadLastError := repo.Status.LastError != ""
 	repo.Status.LastError = ""
 	changed := !newStatus.Equal(repo.Status.PollStatus)
-	if repo.Status.LastError != "" {
-		repo.Status.LastError = ""
-		changed = true
-	}
 	if !changed {
+		if hadLastError {
+			if err := r.Client.Status().Update(ctx, &repo); err != nil {
+				reqLogger.Error(err, "unable to clear Repository status error")
+				return ctrl.Result{}, fmt.Errorf("failed to clear status error after successful poll: %w", err)
+			}
+		}
 		reqLogger.Info("poll status unchanged, requeueing next check", "frequency", repo.Spec.Frequency)
 		return ctrl.Result{RequeueAfter: repo.Spec.Frequency.Duration}, nil
 	}
@@ -145,20 +158,23 @@ func (r *PolledRepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func (r *PolledRepositoryReconciler) authTokenForRepo(ctx context.Context, logger logr.Logger, namespace string, repo pollingv1.PolledRepository) (string, error) {
+func (r *PolledRepositoryReconciler) authCredentialForRepo(ctx context.Context, namespace string, repo pollingv1.PolledRepository) (string, error) {
 	if repo.Spec.Auth == nil {
 		return "", nil
 	}
 	key := "token"
+	if repo.Spec.Type == pollingv1.SSH {
+		key = "ssh-privatekey"
+	}
 	if repo.Spec.Auth.Key != "" {
 		key = repo.Spec.Auth.Key
 	}
-	authToken, err := r.SecretGetter.SecretToken(ctx, types.NamespacedName{Name: repo.Spec.Auth.SecretRef.Name, Namespace: namespace}, key)
+	authCredential, err := r.SecretGetter.SecretToken(ctx, types.NamespacedName{Name: repo.Spec.Auth.SecretRef.Name, Namespace: namespace}, key)
 	if err != nil {
 		return "", err
 	}
 
-	return authToken, nil
+	return authCredential, nil
 }
 
 func repoFromURL(s string) (string, string, error) {
@@ -167,25 +183,41 @@ func repoFromURL(s string) (string, string, error) {
 		return "", "", fmt.Errorf("failed to parse repo from URL %s: %s", s, err)
 	}
 	host := parsed.Host
-	if strings.HasSuffix(host, "github.com") {
+	if parsed.Scheme == "https" && strings.HasSuffix(host, "github.com") {
 		host = "api." + host
 	}
 
-	// TODO: This should create a new URL with scheme and host?
-	endpoint := fmt.Sprintf("%s://%s", parsed.Scheme, host)
+	endpointURL := &url.URL{Scheme: parsed.Scheme, Host: host}
+	if parsed.Scheme == "ssh" {
+		endpointURL.User = parsed.User
+	}
+	endpoint := endpointURL.String()
 
-	return strings.TrimPrefix(strings.TrimSuffix(parsed.Path, ".git"), "/"), endpoint, nil
+	repo := strings.TrimPrefix(parsed.Path, "/")
+	if parsed.Scheme != "ssh" {
+		repo = strings.TrimSuffix(repo, ".git")
+	}
+	return repo, endpoint, nil
 }
 
 // MakeCommitPoller creates the correct poller from the repository with
 // authentication.
 // TODO: allow custom TLS
-func MakeCommitPoller(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, authToken string) git.CommitPoller {
+func MakeCommitPoller(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, authCredential string, sshConnections *git.SSHConnectionPool) (git.CommitPoller, error) {
 	switch repo.Spec.Type {
 	case pollingv1.GitHub:
-		return git.NewGitHubPoller(cl, endpoint, authToken)
+		options := make([]git.GitHubPollerOption, 0, 1)
+		if repo.Spec.GitHub != nil && repo.Spec.GitHub.OmitChitauriPreviewHeader {
+			options = append(options, git.WithoutChitauriPreviewHeader())
+		}
+		return git.NewGitHubPoller(cl, endpoint, authCredential, options...), nil
 	case pollingv1.GitLab:
-		return git.NewGitLabPoller(cl, endpoint, authToken)
+		return git.NewGitLabPoller(cl, endpoint, authCredential), nil
+	case pollingv1.SSH:
+		if repo.Spec.SSH == nil {
+			return nil, fmt.Errorf("spec.ssh is required for SSH repositories")
+		}
+		return git.NewSSHPoller(sshConnections, endpoint, authCredential, repo.Spec.SSH.HostKey)
 	}
-	return nil
+	return nil, fmt.Errorf("unsupported repository type %q", repo.Spec.Type)
 }

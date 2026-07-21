@@ -22,18 +22,22 @@ import (
 )
 
 // RepoType defines the protocol to use to talk to the upstream server.
-// +kubebuilder:validation:Enum=github;gitlab
+// +kubebuilder:validation:Enum=github;gitlab;ssh
 type RepoType string
 
 const (
 	GitHub RepoType = "github"
 	GitLab RepoType = "gitlab"
+	SSH    RepoType = "ssh"
 )
 
 // PolledRepositorySpec defines the desired state of PolledRepository
+// +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'ssh' || has(self.auth)",message="spec.auth is required when type is ssh"
+// +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'ssh' || has(self.ssh)",message="spec.ssh is required when type is ssh"
+// +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'ssh' || self.url.startsWith('ssh://')",message="spec.url must use ssh:// when type is ssh"
 type PolledRepositorySpec struct {
 	// URL is the Git repository URL to poll.
-	// +kubebuilder:validation:Pattern="^https://"
+	// +kubebuilder:validation:Pattern="^(https|ssh)://"
 	// +required
 	URL string `json:"url"`
 
@@ -46,8 +50,16 @@ type PolledRepositorySpec struct {
 	Auth *AuthSecret `json:"auth,omitempty"`
 
 	// Type is the protocol to use to access the repository.
-	// +kubebuilder:validation:Enum=github;gitlab
+	// +kubebuilder:validation:Enum=github;gitlab;ssh
 	Type RepoType `json:"type,omitempty"`
+
+	// GitHub contains options specific to GitHub API polling.
+	// +optional
+	GitHub *GitHubOptions `json:"github,omitempty"`
+
+	// SSH contains options specific to SSH polling.
+	// +optional
+	SSH *SSHOptions `json:"ssh,omitempty"`
 
 	// Frequency is how often to poll this repository.
 	//+kubebuilder:default:="5m"
@@ -67,11 +79,31 @@ type PolledRepositorySpec struct {
 // AuthSecret references a secret for authenticating the request.
 type AuthSecret struct {
 	// This is a local reference to the named secret to fetch.
-	// This secret is expected to have a "token" key with a valid GitHub/GitLab
-	// auth token.
+	// For GitHub and GitLab, the selected key contains an API token. For SSH,
+	// it contains a PEM-encoded private key.
 	SecretRef corev1.LocalObjectReference `json:"secretRef,omitempty"`
-	//+kubebuilder:default:="token"
+	// Key selects the data key from SecretRef. It defaults to "token" for
+	// GitHub and GitLab repositories and "ssh-privatekey" for SSH repositories.
+	// +optional
 	Key string `json:"key,omitempty"`
+}
+
+// GitHubOptions configures GitHub API polling.
+type GitHubOptions struct {
+	// OmitChitauriPreviewHeader prevents the GitHub poller from sending the
+	// application/vnd.github.chitauri-preview+sha Accept header. This is useful
+	// for GitHub Enterprise Server versions that do not support that preview.
+	// +optional
+	OmitChitauriPreviewHeader bool `json:"omitChitauriPreviewHeader,omitempty"`
+}
+
+// SSHOptions configures Git-over-SSH polling.
+type SSHOptions struct {
+	// HostKey is the public SSH host key used to verify the Git server. It must
+	// use authorized_keys format, for example "ssh-ed25519 AAAAC3...".
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	HostKey string `json:"hostKey"`
 }
 
 // PolledRepositoryStatus defines the observed state of PolledRepository

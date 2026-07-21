@@ -1,0 +1,17 @@
+apiVersion: polling.gitops.tools/v1alpha1
+kind: PolledRepository
+metadata:
+  name: ssh-repository-sample
+  namespace: default
+spec:
+  url: ssh://git@github.example.com/owner/repository.git
+  ref: main
+  type: ssh
+  auth:
+    secretRef:
+      name: repository-ssh
+  ssh:
+    # Pin the verified public host key for github.example.com.
+    hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
+  frequency: 5m
+  endpoint: http://el-polling-listener.polling-demo.svc.cluster.local:8080
