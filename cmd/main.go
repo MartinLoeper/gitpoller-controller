@@ -147,6 +147,12 @@ func main() {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
 	}
+	sshConnections := git.NewSSHConnectionPool()
+	defer func() {
+		if err := sshConnections.Close(); err != nil {
+			setupLog.Error(err, "closing shared SSH connections")
+		}
+	}()
 
 	if err = (&controller.PolledRepositoryReconciler{
 		Client:          mgr.GetClient(),
@@ -154,8 +160,9 @@ func main() {
 		EventDispatcher: cloudevents.CloudEventDispatcher{},
 		SecretGetter:    secrets.New(mgr.GetClient()),
 		HTTPClient:      http.DefaultClient,
-		PollerFactory: func(cl *http.Client, repo *pollingv1alpha1.PolledRepository, endpoint, token string) git.CommitPoller {
-			return controller.MakeCommitPoller(cl, repo, endpoint, token)
+		SSHConnections:  sshConnections,
+		PollerFactory: func(cl *http.Client, repo *pollingv1alpha1.PolledRepository, endpoint, token string, connections *git.SSHConnectionPool) (git.CommitPoller, error) {
+			return controller.MakeCommitPoller(cl, repo, endpoint, token, connections)
 		},
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "PolledRepository")
