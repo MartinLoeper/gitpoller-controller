@@ -31,6 +31,16 @@ const (
 	SSH    RepoType = "ssh"
 )
 
+// GitHubAPIType identifies the GitHub API generation used for polling.
+type GitHubAPIType string
+
+const (
+	// GitHubAPIV3 uses GitHub's REST API.
+	GitHubAPIV3 GitHubAPIType = "v3"
+	// GitHubAPIV4 uses GitHub's GraphQL API.
+	GitHubAPIV4 GitHubAPIType = "v4"
+)
+
 // PolledRepositorySpec defines the desired state of PolledRepository
 // +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'ssh' || has(self.auth)",message="spec.auth is required when type is ssh"
 // +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'ssh' || has(self.ssh)",message="spec.ssh is required when type is ssh"
@@ -90,9 +100,15 @@ type AuthSecret struct {
 
 // GitHubOptions configures GitHub API polling.
 type GitHubOptions struct {
-	// OmitChitauriPreviewHeader prevents the GitHub poller from sending the
-	// application/vnd.github.chitauri-preview+sha Accept header. This is useful
-	// for GitHub Enterprise Server versions that do not support that preview.
+	// Type selects the GitHub API generation. It defaults to the REST API (v3).
+	// +kubebuilder:validation:Enum=v3;v4
+	// +kubebuilder:default:=v3
+	// +optional
+	Type GitHubAPIType `json:"type,omitempty"`
+
+	// OmitChitauriPreviewHeader omits the explicit REST API Accept header. The
+	// field name is retained for compatibility with the former Chitauri preview
+	// header behavior.
 	// +optional
 	OmitChitauriPreviewHeader bool `json:"omitChitauriPreviewHeader,omitempty"`
 }

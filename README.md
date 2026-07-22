@@ -38,12 +38,37 @@ the respective API.
 You can see what the JSON looks like by running this command (for GitHub).
 
 ```shell
-$ curl "https://api.github.com/repos/bigkevmcd/go-demo/commits/main" -H "Accept: application/vnd.github.chitauri-preview+sha"
+$ curl "https://api.github.com/repos/bigkevmcd/go-demo/commits/main" -H "Accept: application/vnd.github+json"
 ```
 
-### GitHub Enterprise Server
+### GitHub API type
 
-Some GitHub Enterprise Server versions do not support the Chitauri preview media type. The header can be omitted for an individual repository while preserving the existing default for other GitHub repositories:
+GitHub REST API v3 is used by default. Set `spec.github.type` to `v4` to use the GraphQL API instead:
+
+```yaml
+spec:
+  type: github
+  github:
+    type: v4
+  auth:
+    secretRef:
+      name: github-token
+```
+
+The v4 API requires a GitHub token. If `auth.key` is omitted, the Secret key defaults to `token`.
+
+The selected type also determines the API URL:
+
+- GitHub.com v3: `https://api.github.com/repos/OWNER/REPO/commits/REF`
+- GitHub.com v4: `https://api.github.com/graphql`
+- GitHub Enterprise Server v3: `https://HOSTNAME/api/v3/repos/OWNER/REPO/commits/REF`
+- GitHub Enterprise Server v4: `https://HOSTNAME/api/graphql`
+
+The CloudEvent data remains the upstream response: v3 has a top-level `sha`, while v4 has the GraphQL envelope and commit `oid` under `data.repository.object`.
+
+### GitHub Enterprise Server compatibility
+
+The legacy `omitChitauriPreviewHeader` option is retained for existing resources. It now omits the explicit REST `Accept` header for an individual repository:
 
 ```yaml
 spec:
@@ -215,7 +240,7 @@ There's an additional `release` target that will generate a file `release-<versi
 
 ## Examples of the Cloud Event Body
 
-## GitHub
+## GitHub v3
 
 ```json
 {

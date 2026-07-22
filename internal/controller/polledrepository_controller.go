@@ -206,9 +206,19 @@ func repoFromURL(s string) (string, string, error) {
 func MakeCommitPoller(cl *http.Client, repo *pollingv1.PolledRepository, endpoint, authCredential string, sshConnections *git.SSHConnectionPool) (git.CommitPoller, error) {
 	switch repo.Spec.Type {
 	case pollingv1.GitHub:
-		options := make([]git.GitHubPollerOption, 0, 1)
-		if repo.Spec.GitHub != nil && repo.Spec.GitHub.OmitChitauriPreviewHeader {
-			options = append(options, git.WithoutChitauriPreviewHeader())
+		options := make([]git.GitHubPollerOption, 0, 2)
+		if repo.Spec.GitHub != nil {
+			if repo.Spec.GitHub.Type != "" {
+				switch repo.Spec.GitHub.Type {
+				case pollingv1.GitHubAPIV3, pollingv1.GitHubAPIV4:
+					options = append(options, git.WithGitHubAPIType(repo.Spec.GitHub.Type))
+				default:
+					return nil, fmt.Errorf("unsupported GitHub API type %q", repo.Spec.GitHub.Type)
+				}
+			}
+			if repo.Spec.GitHub.OmitChitauriPreviewHeader {
+				options = append(options, git.WithoutChitauriPreviewHeader())
+			}
 		}
 		return git.NewGitHubPoller(cl, endpoint, authCredential, options...), nil
 	case pollingv1.GitLab:

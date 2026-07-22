@@ -93,10 +93,18 @@ spec:
                 properties:
                   omitChitauriPreviewHeader:
                     description: |-
-                      OmitChitauriPreviewHeader prevents the GitHub poller from sending the
-                      application/vnd.github.chitauri-preview+sha Accept header. This is useful
-                      for GitHub Enterprise Server versions that do not support that preview.
+                      OmitChitauriPreviewHeader omits the explicit REST API Accept header. The
+                      field name is retained for compatibility with the former Chitauri preview
+                      header behavior.
                     type: boolean
+                  type:
+                    default: v3
+                    description: Type selects the GitHub API generation. It defaults
+                      to the REST API (v3).
+                    enum:
+                    - v3
+                    - v4
+                    type: string
                 type: object
               ref:
                 description: Ref is the branch or tag to poll within the repository.

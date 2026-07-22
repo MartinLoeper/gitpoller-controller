@@ -44,7 +44,7 @@ func MakeGitHubAPIServer(t *testing.T, authToken, wantPath, etag string, respons
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		if r.Header.Get("Accept") != "application/vnd.github.chitauri-preview+sha" {
+		if r.Header.Get("Accept") != "application/vnd.github+json" {
 			w.WriteHeader(http.StatusUnsupportedMediaType)
 			return
 		}

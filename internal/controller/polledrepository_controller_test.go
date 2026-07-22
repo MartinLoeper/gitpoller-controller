@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -290,6 +291,30 @@ func TestMakeCommitPoller(t *testing.T) {
 	if _, ok := poller.(*git.GitHubPoller); !ok {
 		t.Fatalf("GitHub poller type = %T", poller)
 	}
+
+	graphQLRequests := make(chan *http.Request, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		graphQLRequests <- r
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"repository":{"object":{"oid":"24317a55785cd98d6c9bf50a5204bc6be17e7316"}}}}`))
+	}))
+	t.Cleanup(server.Close)
+	repository.Spec.GitHub = &pollingv1.GitHubOptions{Type: pollingv1.GitHubAPIV4}
+	poller, err = MakeCommitPoller(server.Client(), repository, server.URL, "", nil)
+	utils.AssertNoError(t, err)
+	_, _, err = poller.Poll(context.Background(), "owner/repository", pollingv1.PollStatus{Ref: "main"})
+	utils.AssertNoError(t, err)
+	request := <-graphQLRequests
+	if request.Method != http.MethodPost || request.URL.Path != "/api/graphql" {
+		t.Fatalf("GitHub v4 request = %s %s, want POST /api/graphql", request.Method, request.URL.Path)
+	}
+
+	repository.Spec.GitHub.Type = pollingv1.GitHubAPIType("v5")
+	_, err = MakeCommitPoller(http.DefaultClient, repository, "https://api.github.com", "", nil)
+	if err == nil || err.Error() != `unsupported GitHub API type "v5"` {
+		t.Fatalf("unsupported GitHub API error = %v", err)
+	}
+	repository.Spec.GitHub = nil
 
 	repository.Spec.Type = pollingv1.GitLab
 	poller, err = MakeCommitPoller(http.DefaultClient, repository, "https://gitlab.com", "", nil)
